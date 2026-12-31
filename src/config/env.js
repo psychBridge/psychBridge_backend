@@ -25,10 +25,20 @@ const pgSsl =
 const rawSameSite = (process.env.COOKIE_SAMESITE || 'strict').trim().toLowerCase();
 const cookieSameSite = ['strict', 'lax', 'none'].includes(rawSameSite) ? rawSameSite : 'strict';
 
+const corsAllowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || 'http://localhost:3001,http://localhost:3000,http://localhost:5173')
+  .split(',')
+  .map((s) => s.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+const explicitAppPublicUrl = (process.env.APP_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+const fallbackAppPublicUrl =
+  (isCloudOrProd && corsAllowedOrigins.find((o) => /^https:\/\//i.test(o))) ||
+  corsAllowedOrigins[0] ||
+  'http://localhost:3001';
+
 export default {
   NODE_ENV: nodeEnv,
   START_MODE: (process.env.START_MODE || 'all').trim().toLowerCase(), // all | api | worker
-  AUTO_INIT_DB: process.env.AUTO_INIT_DB === 'true',
 
   PORT: defaultPort,
   SERVER_PORT: defaultPort,
@@ -43,7 +53,7 @@ export default {
     process.env.RENDER_EXTERNAL_URL ||
     `http://${defaultHost === '0.0.0.0' ? 'localhost' : defaultHost}:${defaultPort}`
   ).replace(/\/+$/, ''),
-  APP_PUBLIC_URL: (process.env.APP_PUBLIC_URL || 'http://localhost:3001').replace(/\/+$/, ''),
+  APP_PUBLIC_URL: explicitAppPublicUrl || fallbackAppPublicUrl,
 
   DATABASE_URL: databaseUrl,
   PG_HOST: process.env.PG_HOST || 'localhost',
@@ -76,17 +86,17 @@ export default {
   JWT_SECRET: process.env.JWT_SECRET || 'your_jwt_secret_key',
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '15m',
   JWT_REFRESH_EXPIRES_IN: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
-  ONBOARDING_TOKEN_EXPIRES_IN: process.env.ONBOARDING_TOKEN_EXPIRES_IN || '2h',
+  ONBOARDING_TOKEN_EXPIRES_IN: process.env.ONBOARDING_TOKEN_EXPIRES_IN || '48h',
+  // Temporary practitioner registration draft retention (clamped to 1-2 days: 86400s-172800s, default 48h)
+  PRO_DRAFT_TTL_SEC: Math.min(172800, Math.max(86400, Number(process.env.PRO_DRAFT_TTL_SEC) || 172800)),
 
   // Cryptography & cookie security (REQUIRED in production)
   OTP_HMAC_SECRET: process.env.OTP_HMAC_SECRET || '',
   PII_ENCRYPTION_KEY: process.env.PII_ENCRYPTION_KEY || '',
+  COOKIE_DOMAIN: (process.env.COOKIE_DOMAIN || '').trim(),
   COOKIE_SAMESITE: cookieSameSite,
   COOKIE_SECURE: cookieSameSite === 'none' || process.env.COOKIE_SECURE === 'true' || nodeEnv === 'production',
-  CORS_ALLOWED_ORIGINS: (process.env.CORS_ALLOWED_ORIGINS || 'http://localhost:3001,http://localhost:3000,http://localhost:5173')
-    .split(',')
-    .map((s) => s.trim().replace(/\/+$/, ''))
-    .filter(Boolean),
+  CORS_ALLOWED_ORIGINS: corsAllowedOrigins,
 
   // OTP rules & delivery providers
   OTP_EXPIRATION: Number(process.env.OTP_EXPIRATION) || 600,
@@ -106,9 +116,11 @@ export default {
   // KYC document storage: local disk (dev) or Cloudflare R2 bucket (STORAGE_PROVIDER=r2)
   STORAGE_PROVIDER: (process.env.STORAGE_PROVIDER || 'local').toLowerCase(), // local | r2
   R2_ACCOUNT_ID: (process.env.R2_ACCOUNT_ID || '').trim(),
+  R2_ENDPOINT: (process.env.R2_ENDPOINT || '').trim(),
   R2_ACCESS_KEY_ID: (process.env.R2_ACCESS_KEY_ID || '').trim(),
   R2_SECRET_ACCESS_KEY: (process.env.R2_SECRET_ACCESS_KEY || '').trim(),
   R2_BUCKET: (process.env.R2_BUCKET || '').trim(),
+  R2_PUBLIC_BASE_URL: (process.env.R2_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, ''),
   KYC_STORAGE_DIR: process.env.KYC_STORAGE_DIR
     ? path.resolve(import.meta.dirname, '..', '..', process.env.KYC_STORAGE_DIR)
     : path.resolve(import.meta.dirname, '..', '..', 'storage', 'kyc'),
@@ -127,7 +139,6 @@ export default {
   GOOGLE_AUTH_SCOPES: (process.env.GOOGLE_AUTH_SCOPES || 'openid email profile').trim(),
   GOOGLE_AUTH_PROMPT: (process.env.GOOGLE_AUTH_PROMPT || 'select_account').trim(),
   GOOGLE_STATE_TTL_SEC: Number(process.env.GOOGLE_STATE_TTL_SEC) || 600,
-  GOOGLE_DEFAULT_INSTITUTE_ID: process.env.GOOGLE_DEFAULT_INSTITUTE_ID || '',
 
   // ---- Payment Gateway & Booking Pricing ----
   // PAYMENT_GATEWAY_PROVIDER: 'placeholder' (built-in sandbox with real HMAC verification) | 'razorpay' | 'stripe'
@@ -137,6 +148,27 @@ export default {
   PAYMENT_WEBHOOK_SECRET: (process.env.PAYMENT_WEBHOOK_SECRET || '').trim(),
   AT_HOME_PREMIUM_SURCHARGE_INR: Number(process.env.AT_HOME_PREMIUM_SURCHARGE_INR) || 1000,
   GOLD_TIER_MIN_EXPERIENCE_YEARS: Number(process.env.GOLD_TIER_MIN_EXPERIENCE_YEARS) || 5,
+
+  // ---- Booking Lifecycle, Video Session Abstraction & Background Worker ----
+  BOOKING_PAYMENT_HOLD_MINUTES: Number(process.env.BOOKING_PAYMENT_HOLD_MINUTES) || 15,
+  BOOKING_REMINDER_LEAD_MINUTES: Number(process.env.BOOKING_REMINDER_LEAD_MINUTES) || 15,
+  BOOKING_REQUIRE_EXPLICIT_AVAILABILITY_SLOTS:
+    process.env.BOOKING_REQUIRE_EXPLICIT_AVAILABILITY_SLOTS === 'true',
+  BOOKING_WORKER_ENABLED:
+    process.env.BOOKING_WORKER_ENABLED !== undefined
+      ? process.env.BOOKING_WORKER_ENABLED === 'true'
+      : nodeEnv !== 'test',
+  BOOKING_WORKER_CONCURRENCY: Number(process.env.BOOKING_WORKER_CONCURRENCY) || 5,
+  BOOKING_JOB_MAX_ATTEMPTS: Number(process.env.BOOKING_JOB_MAX_ATTEMPTS) || 5,
+  BOOKING_JOB_BACKOFF_MS: Number(process.env.BOOKING_JOB_BACKOFF_MS) || 2000,
+  LIFECYCLE_SWEEP_INTERVAL_MS: Number(process.env.LIFECYCLE_SWEEP_INTERVAL_MS) || 60000,
+
+  // Video Provider Abstraction ('placeholder' until external SDK adapter is implemented)
+  VIDEO_PROVIDER: (process.env.VIDEO_PROVIDER || 'placeholder').trim().toLowerCase(),
+  VIDEO_JOIN_EARLY_MINUTES: Number(process.env.VIDEO_JOIN_EARLY_MINUTES) || 15,
+  VIDEO_SESSION_GRACE_MINUTES: Number(process.env.VIDEO_SESSION_GRACE_MINUTES) || 30,
+  VIDEO_TOKEN_TTL_SEC: Number(process.env.VIDEO_TOKEN_TTL_SEC) || 900,
+  VIDEO_CLEANUP_DELAY_MS: Number(process.env.VIDEO_CLEANUP_DELAY_MS) || 60000,
 
   // Worker socket
   WORKER_SOCKET_HOST: process.env.WORKER_SOCKET_HOST || '127.0.0.1',

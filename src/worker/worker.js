@@ -10,8 +10,8 @@ import { initPostgres, shutdownPostgres } from '../core/pgManager.js';
 import { SocketServer } from '../core/socket/manager.js';
 import { MESSAGE_TYPES } from '../core/socket/protocol.js';
 import registry from './registry.js';
-import { avatarWorkerDef } from './workers/avatar.worker.js';
-import { pdfWorkerDef } from './workers/pdf.worker.js';
+import { closeSharedBullmqResources, getWorkerConnectionOptions } from './bullmqConnection.js';
+import { bookingVideoWorkerDef } from './workers/bookingVideo.worker.js';
 import { kycDocumentWorkerDef } from './workers/kycDocument.worker.js';
 import { computeBackoff } from '../core/retry.js';
 
@@ -23,11 +23,8 @@ let shuttingDown = false;
 // Register workers - clean, extensible
 function registerAllWorkers() {
   registry.clear();
-  // Add new workers here - single line each
-  registry.register(avatarWorkerDef);
-  registry.register(pdfWorkerDef);
   registry.register(kycDocumentWorkerDef);
-  // Future: registry.register(otherWorkerDef);
+  registry.register(bookingVideoWorkerDef);
   logger.info(`[worker:manager] registered ${registry.count()} workers: ${registry.getAll().map(w => w.name).join(', ')}`);
 }
 
@@ -147,7 +144,7 @@ function scheduleWorkerRestart(def, lastError) {
       scheduleWorkerRestart(def, new Error('redis unavailable'));
       return;
     }
-    await startWorker(def, { url: env.REDIS_URL });
+    await startWorker(def, getWorkerConnectionOptions(env));
   }, delay);
 }
 
@@ -237,7 +234,7 @@ async function start() {
       const conn = getRedisClient();
       for (const def of registry.getAll()) {
         if (!workerInstances.has(def.name)) {
-          await startWorker(def, conn?.isOpen ? { url: env.REDIS_URL } : { url: env.REDIS_URL });
+          await startWorker(def, getWorkerConnectionOptions(env));
         }
       }
     }
@@ -254,9 +251,8 @@ async function start() {
 
   // Initial worker start if Redis already connected
   if (health.isRedisAvailable()) {
-    const conn = getRedisClient();
     for (const def of registry.getAll()) {
-      await startWorker(def, conn?.isOpen ? { url: env.REDIS_URL } : { url: env.REDIS_URL });
+      await startWorker(def, getWorkerConnectionOptions(env));
     }
   } else {
     logger.warn('[worker:manager] redis not available at startup - workers deferred, will start on recovery');
@@ -280,6 +276,7 @@ async function shutdown(signal = 'SIGTERM') {
   } catch {}
 
   await stopAllWorkers();
+  await closeSharedBullmqResources().catch((e) => logger.warn(`[worker:manager] bullmq close error: ${e.message}`));
 
   try {
     await socketServer?.stop();
